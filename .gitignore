@@ -1,0 +1,25 @@
+# Secrets
+.env
+.streamlit/secrets.toml
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data: raw Letterboxd exports are personal, keep them out of git
+data/raw/*
+!data/raw/.gitkeep
+*.zip
+
+# processed/ IS committed (Streamlit Cloud needs it); uncomment to ignore while iterating
+# data/processed/*
+
+# OS / editor
+.DS_Store
+.vscode/
