@@ -1,70 +1,76 @@
 # 🎬 Movie Recommender (Letterboxd + Mood)
 
-A personal movie recommender trained on my Letterboxd ratings, with a mood filter
-("Feel Good", "Sad / Heavy", "Easy Watch", ...). Content-based: TMDB metadata →
-sentence-transformer embeddings → Ridge regression taste model + zero-shot mood
-similarity → blended ranking in a Streamlit app.
+A personal movie recommender trained on my Letterboxd ratings. Each movie gets a
+**match %**: how likely I am to like it, blended with how well it fits the mood I pick.
 
-## How it works
+## Structure
 
-1. **Catalog**: ~5–10k well-rated TMDB movies plus everything in my Letterboxd history, cached to `data/processed/movies.parquet`.
-2. **Embeddings**: each movie becomes `"Title. Genres. Keywords. Director. Overview."` → `all-MiniLM-L6-v2` → 384-d vector (`embeddings.npy`).
-3. **Taste model**: Ridge regression on `[embedding, runtime, decade, vote_avg]` → my star rating. Rocchio profile as a baseline.
-4. **Mood**: cosine similarity between each movie and a mood anchor sentence, plus runtime/genre nudges.
-5. **Ranking**: `final = (1 - w_mood) · taste + w_mood · mood`, after filtering out watched movies.
+```
+movie-recommender/
+├── build.py            # offline: run occasionally from the terminal
+├── app.py              # Streamlit: runs on every click
+├── data/
+│   ├── raw/            # Letterboxd export CSVs (gitignored)
+│   └── processed/      # what build.py writes and app.py reads (committed)
+├── requirements.txt
+├── .env.example        # copy to .env, add TMDB_API_KEY
+└── .streamlit/         # app theme + secrets template for deploy
+```
 
-## Project layout
+## How the pieces fit
 
-| Path | Purpose |
-| --- | --- |
-| `src/config.py` | Paths, constants, `get_secret()` |
-| `src/tmdb_client.py` | TMDB API wrapper |
-| `src/letterboxd.py` | Letterboxd CSV export + RSS parsing |
-| `src/catalog.py` | Title→TMDB matching, catalog build, embedding "documents" |
-| `src/embeddings.py` | Sentence-transformer encode/save/load, cosine sim |
-| `src/moods.py` | Mood anchors + mood scoring |
-| `src/taste_model.py` | Feature building, Rocchio, Ridge |
-| `src/evaluation.py` | K-fold CV vs. mean baseline |
-| `src/recommender.py` | Filters, blending, explanations |
-| `scripts/` | Offline pipeline: catalog → embeddings → model, RSS sync |
-| `notebooks/` | Mood tuning / exploration |
-| `app.py` | Streamlit UI |
+```
+Letterboxd CSVs ─┐
+                 ├─► build.py ──► data/processed/ ──► app.py ──► browser
+TMDB API ────────┘   (slow)       movies.parquet       (fast)
+                                  embeddings.npy
+                                  mood_vectors.npz
+                                  taste_model.joblib
+```
+
+`build.py` does the slow work once and saves it to disk. `app.py` only loads those files and does
+quick math, because Streamlit re-runs the whole script on every click.
+`app.py` imports shared constants (paths, `MOODS`) from `build.py`. Everything in `build.py` that
+actually runs sits under `if __name__ == "__main__":`, so that import doesn't start a build.
+
+### build.py: three steps, each can run on its own
+
+| Step | Reads | Writes | Rerun when |
+|---|---|---|---|
+| `pull` | Letterboxd CSVs, TMDB | `movies.parquet` | You want a bigger or fresher catalog |
+| `embed` | `movies.parquet`, `MOODS` | `embeddings.npy`, `mood_vectors.npz` | Catalog changed, or you reworded a mood |
+| `train` | ratings + embeddings | `taste_model.joblib` | You've rated new movies |
+
+The `train` step compares several classifiers with cross-validation, checks the winner on held-out
+ratings, then fits it on all ratings and saves it.
+
+### app.py: load → score → show
+
+1. Load the four files above.
+2. Taste match: the model's probability that I'll like each movie.
+3. Mood match: each movie's similarity to the chosen mood, as a 0–1 score.
+4. Blend: `match = (1 − w_mood)·taste + w_mood·mood`, after dropping watched movies.
+5. Render the top results as a poster grid.
 
 ## Setup
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env          # add your TMDB_API_KEY and LETTERBOXD_USERNAME
+cp .env.example .env
 ```
 
-Put your Letterboxd export CSVs (`ratings.csv`, `watched.csv`, `watchlist.csv`) in `data/raw/`.
-
-## Pipeline
+Put `ratings.csv`, `watched.csv`, and `watchlist.csv` from the Letterboxd export in `data/raw/`.
 
 ```bash
-python -m scripts.build_catalog      # Phase 1
-python -m scripts.build_embeddings   # Phase 2
-python -m scripts.train_model        # Phase 2
-streamlit run app.py                 # Phase 4
-pytest                               # tests
+python build.py
+streamlit run app.py
 ```
 
-## Roadmap
+## Deploy
 
-- [ ] **Phase 1: Setup & data**: TMDB client, Letterboxd loaders, title matching, `build_catalog.py`
-- [ ] **Phase 2: Core ML**: embeddings, Ridge taste model, 5-fold CV beats mean baseline
-- [ ] **Phase 3: Mood engine**: write the remaining anchors, tune in the notebook, runtime/genre nudges
-- [ ] **Phase 4: Web app**: mood pills, taste/mood slider, watchlist-only toggle, filters, poster grid, "why" blurbs
-- [ ] **Phase 5: Deploy**: push to GitHub, Streamlit Community Cloud, add `TMDB_API_KEY` in Secrets
-- [ ] **v2**: RSS auto-sync, upload-your-export in the UI
-
-## Deploy (Streamlit Community Cloud)
-
-1. Commit `data/processed/` (catalog, float16 embeddings, model). Raw CSVs stay ignored.
-2. share.streamlit.io → New app → pick this repo, `app.py`.
-3. App settings → Secrets → paste the keys from `.streamlit/secrets.toml.example`.
+Streamlit Community Cloud → New app → this repo, `app.py`. Add `TMDB_API_KEY` under Secrets.
+`data/processed/` must be committed so the deployed app has something to load.
 
 ---
 This product uses the TMDB API but is not endorsed or certified by TMDB.
