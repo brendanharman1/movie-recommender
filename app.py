@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
